@@ -8,7 +8,8 @@ const DB_FILE = path.join(DATA_DIR, "db.json");
 // aliases: WhatsApp can show the same person under two ids (a phone-number id
 // and a private "lid" id). We remember both so reminders don't tag someone
 // who already checked in.
-const empty = () => ({ groupJid: null, members: {}, aliases: {} });
+// notes: things the group asked the bot to remember. history: recent chat with the bot.
+const empty = () => ({ groupJid: null, members: {}, aliases: {}, notes: [], nextNote: 1, history: [] });
 
 let db = load();
 
@@ -110,4 +111,60 @@ export function resetMilestones(id) {
 
 export function gymDays(id) {
   return Object.keys(db.members[id]?.days || {});
+}
+
+// ---- Things to remember ----
+
+/** Save one or more notes. Returns the saved notes with their numbers. */
+export function addNotes(items, by) {
+  const added = [];
+  for (const raw of items) {
+    const text = String(raw).trim().slice(0, 300);
+    if (!text) continue;
+    const note = { n: db.nextNote++, text, by, at: new Date().toISOString() };
+    db.notes.push(note);
+    added.push(note);
+  }
+  if (added.length) save();
+  return added;
+}
+
+export function listNotes() {
+  return db.notes;
+}
+
+/**
+ * Forget notes by number ("2", "#2"), by matching text, or "all".
+ * Returns the notes that were removed.
+ */
+export function forgetNotes(items) {
+  const wanted = items.map((i) => String(i).trim().toLowerCase()).filter(Boolean);
+  if (wanted.includes("all") || wanted.includes("everything")) {
+    const gone = db.notes;
+    db.notes = [];
+    save();
+    return gone;
+  }
+  const gone = db.notes.filter((note) =>
+    wanted.some((w) => w.replace(/^#/, "") === String(note.n) || note.text.toLowerCase().includes(w)),
+  );
+  if (gone.length) {
+    db.notes = db.notes.filter((note) => !gone.includes(note));
+    save();
+  }
+  return gone;
+}
+
+// ---- Recent conversation with the bot (so it can follow along) ----
+
+const HISTORY_LIMIT = 30;
+
+export function addHistory(who, text) {
+  db.history.push({ who, text: String(text).slice(0, 500), at: new Date().toISOString() });
+  if (db.history.length > HISTORY_LIMIT) db.history = db.history.slice(-HISTORY_LIMIT);
+  save();
+}
+
+export function recentHistory() {
+  return db.history;
 }

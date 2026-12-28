@@ -45,3 +45,26 @@ test("other requests", () => {
   assert.equal(ask("Haste").kind, "help");
   assert.equal(ask("Haste what's the weather").kind, "unknown");
 });
+
+test("Devanagari name and Hinglish / Marathi", () => {
+  assert.notEqual(addressed("हेस्ट तुम कैसे हो"), null);
+  assert.equal(ask("Haste aaj gym nahi gaya").kind, "missed");
+  assert.equal(ask("Haste aaj chutti hai").kind, "missed");
+  assert.deepEqual(ask("Haste legs ho gaya"), { kind: "checkin", note: "legs" });
+  assert.equal(ask("Haste gym zala").kind, "checkin");
+  assert.equal(ask("Haste tum kaise ho").kind, "unknown");
+});
+
+test("questions are not check-ins", () => {
+  assert.equal(ask("Haste did you see the match?").kind, "unknown");
+  assert.equal(ask("Haste how are you").kind, "unknown");
+});
+
+test("remember, recall, forget", () => {
+  assert.deepEqual(ask("Haste remember protein order on Friday"), { kind: "remember", items: ["protein order on Friday"] });
+  assert.deepEqual(ask("Haste remember: 1) creatine 2) Rahul owes 500"), { kind: "remember", items: ["creatine", "Rahul owes 500"] });
+  assert.deepEqual(ask("Haste remember that\nbuy shaker\nbook trainer"), { kind: "remember", items: ["buy shaker", "book trainer"] });
+  assert.equal(ask("Haste what do you remember?").kind, "recall");
+  assert.deepEqual(ask("Haste forget 2"), { kind: "forget", items: ["2"] });
+  assert.deepEqual(ask("Haste forget everything"), { kind: "forget", items: ["everything"] });
+});

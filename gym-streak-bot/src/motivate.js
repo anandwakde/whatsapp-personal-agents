@@ -92,3 +92,12 @@ export async function weeklyIntro(rows) {
   );
   return msg || "📊 Weekly scoreboard is in!";
 }
+
+/** Built-in replies for chit-chat when Claude isn't set up. */
+export function banter(name) {
+  return pick([
+    `Haha ${name}, my big brain is offline right now 🧠💤 For now I can do: "Haste, did legs today", "Haste, rest day", "Haste, my streak", "Haste, remember ..."`,
+    `${name}, I'd love to chat but my smart mode is switched off 😅 I can still log your gym day, guard your streak and remember things.`,
+    `Bold of you to talk to me while my AI is asleep, ${name} 😏 Try "Haste, help".`,
+  ]);
+}

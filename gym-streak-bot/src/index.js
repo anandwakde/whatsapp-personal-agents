@@ -18,22 +18,25 @@ import * as store from "./store.js";
 import { computeStreak, daysThisWeek, MILESTONES, TIME_ZONE, today } from "./streak.js";
 import * as say from "./motivate.js";
 import { addressed, parseIntent, BOT_NAME } from "./intent.js";
+import * as brain from "./brain.js";
 
 const REMINDER_CRON = process.env.REMINDER_CRON || "0 21 * * *"; // 9 PM daily
 const SCOREBOARD_CRON = process.env.SCOREBOARD_CRON || "0 20 * * 0"; // Sunday 8 PM
 
-const INTRO = `👋 Hey gang, I'm *${BOT_NAME}*, this group's gym buddy.
+const INTRO = `👋 Hey gang, I'm *${BOT_NAME}*, the newest member of this group.
 
-My job: keep score of who hits the gym, guard your streaks 🔥 and nag you (lovingly) when you don't.
+Day job: gym buddy. I keep score of who hits the gym, guard your streaks 🔥 and nag you (lovingly) when you don't.
+Night job: I'll chat, joke, settle debates, give advice and remember stuff for you. Roast me and I *will* roast back 😏
 
-*Quick tour.* Just talk to me by name:
+*Quick tour.* Just say my name:
 ✅ "${BOT_NAME}, did legs today" → logs your gym day + what you trained
-😴 "${BOT_NAME}, rest day today" → I'll tell you if your streak is safe
-📈 "${BOT_NAME}, my streak" → your streak, best streak and total days
-📊 "${BOT_NAME}, who's winning?" → this week's scoreboard
-↩️ "${BOT_NAME}, undo" → removes today's check-in
+😴 "${BOT_NAME}, aaj rest day" → I'll tell you if your streak is safe
+📈 "${BOT_NAME}, my streak" / "${BOT_NAME}, who's winning?"
+📝 "${BOT_NAME}, remember: 1) protein order Friday 2) Rahul owes 500"
+🧠 "${BOT_NAME}, what do you remember?" / "${BOT_NAME}, forget 2"
+💬 "${BOT_NAME}, kaise ho?" → English, Hinglish, Marathi, in English letters or देवनागरी
 
-*The rules*
+*The gym rules*
 • Every gym day = +1 to your streak
 • 1 free miss per week (Mon to Sun). Miss 2 and the streak goes back to 0
 • 9 PM: I tag anyone who hasn't checked in 👀
@@ -41,13 +44,14 @@ My job: keep score of who hits the gym, guard your streaks 🔥 and nag you (lov
 
 First one to check in today sets the tone 💪`;
 
-const HELP = `🏋️ Talk to me by name:
+const HELP = `🏋️ Just say my name:
 • "${BOT_NAME}, did legs today" - check in
 • "${BOT_NAME}, rest day" - is my streak safe?
-• "${BOT_NAME}, my streak" - your numbers
-• "${BOT_NAME}, who's winning?" - scoreboard
+• "${BOT_NAME}, my streak" / "${BOT_NAME}, who's winning?"
+• "${BOT_NAME}, remember ..." / "what do you remember?" / "forget 2"
 • "${BOT_NAME}, undo" - remove today's check-in
-• "${BOT_NAME}, introduce yourself" - the full tour`;
+• "${BOT_NAME}, introduce yourself" - the full tour
+Or just talk to me, in any language 🙂`;
 
 let sock = null;
 
@@ -108,66 +112,135 @@ async function handleMessage(msg) {
   if (body === null) return; // not talking to the bot
   const intent = parseIntent(body);
   const person = store.member(id, name);
+  const reply = (t) => send(t, { quoted: msg });
 
+  // The tour is a fixed message so it always looks the same.
+  if (intent.kind === "intro") {
+    store.addHistory(person.name, text);
+    store.addHistory(BOT_NAME, "(posted the introduction tour)");
+    await send(INTRO);
+    return;
+  }
+
+  const act = actionsFor(id, person, day);
+
+  // 1) Claude: free conversation, any language, uses the actions as tools.
+  await sock.sendPresenceUpdate("composing", chat).catch(() => {});
+  const answer = await brain.talk({
+    text: body,
+    context: {
+      speaker: person.name,
+      today: day,
+      members: store.allMembers().map((m) => {
+        const days = store.gymDays(m.id);
+        return { name: m.name, streak: computeStreak(days, day).current, week: daysThisWeek(days, day), today: days.includes(day) };
+      }),
+      notes: store.listNotes(),
+      history: store.recentHistory(),
+    },
+    actions: {
+      log_gym_checkin: ({ note }) => act.checkIn(note?.trim() || undefined),
+      rest_day: () => act.rest(),
+      undo_checkin: () => act.undo(),
+      get_stats: ({ person: who }) => act.stats(who),
+      get_scoreboard: () => ({ rows: scoreRows(day) }),
+      remember: ({ items }) => act.remember(items),
+      forget: ({ items }) => act.forget(items),
+    },
+  });
+  await sock.sendPresenceUpdate("paused", chat).catch(() => {});
+  if (answer) {
+    store.addHistory(person.name, text);
+    store.addHistory(BOT_NAME, answer);
+    await reply(answer);
+    return;
+  }
+
+  // 2) No Claude: simple rules.
   switch (intent.kind) {
-    case "intro":
-      await send(INTRO);
-      return;
     case "help":
-      await send(HELP, { quoted: msg });
-      return;
+      return reply(HELP);
     case "checkin": {
-      const note = intent.note;
-      if (!store.checkIn(id, day, note)) {
-        await send(`Already logged today, ${person.name} ✅${note ? ` (noted: ${note})` : ""}`, { quoted: msg });
-        return;
-      }
-      const s = computeStreak(store.gymDays(id), day);
-      if (s.current === 1) store.resetMilestones(id);
-      const hit = MILESTONES.includes(s.current) && store.markMilestone(id, s.current);
-      const reply = hit
-        ? await say.milestoneReply({ name: person.name, streak: s.current })
-        : await say.checkInReply({ name: person.name, streak: s.current, longest: s.longest, note });
-      await send(reply, { quoted: msg });
-      return;
+      const r = act.checkIn(intent.note);
+      if (r.already) return reply(`Already logged today, ${person.name} ✅${r.note ? ` (noted: ${r.note})` : ""}`);
+      return reply(
+        r.milestone
+          ? await say.milestoneReply({ name: person.name, streak: r.streak })
+          : await say.checkInReply({ name: person.name, streak: r.streak, longest: r.longest, note: r.note }),
+      );
     }
     case "missed": {
-      const days = store.gymDays(id);
-      if (days.includes(day)) {
-        await send(`You're already checked in today, ${person.name} ✅ Say "${BOT_NAME}, undo" if that was a mistake.`, { quoted: msg });
-        return;
-      }
-      const s = computeStreak(days, day);
-      let reply;
-      if (s.current === 0) reply = `😴 Noted, ${person.name}. No streak to protect yet, so tomorrow's a fresh start 💪`;
-      else if (!s.freeDayUsedThisWeek)
-        reply = `😴 Rest day noted, ${person.name}. That's your free day for this week, so your ${s.current}-day streak 🔥 is safe.`;
-      else
-        reply = `⚠️ Careful, ${person.name}: you've already used this week's free day. Missing today resets your ${s.current}-day streak. Still time to sneak in a session 👀`;
-      await send(reply, { quoted: msg });
-      return;
+      const r = act.rest();
+      if (r.alreadyCheckedIn) return reply(`You're already checked in today, ${person.name} ✅ Say "${BOT_NAME}, undo" if that was a mistake.`);
+      if (r.streak === 0) return reply(`😴 Noted, ${person.name}. No streak to protect yet, so tomorrow's a fresh start 💪`);
+      if (r.streakSafe) return reply(`😴 Rest day noted, ${person.name}. That's your free day for this week, so your ${r.streak}-day streak 🔥 is safe.`);
+      return reply(`⚠️ Careful, ${person.name}: you've already used this week's free day. Missing today resets your ${r.streak}-day streak. Still time to sneak in a session 👀`);
     }
-    case "undo": {
-      const removed = store.undoCheckIn(id, day);
-      await send(removed ? `↩️ Removed today's check-in for ${person.name}.` : `Nothing to undo today, ${person.name}.`, { quoted: msg });
-      return;
-    }
+    case "undo":
+      return reply(act.undo().removed ? `↩️ Removed today's check-in for ${person.name}.` : `Nothing to undo today, ${person.name}.`);
     case "stats": {
-      const days = store.gymDays(id);
-      const s = computeStreak(days, day);
-      const done = days.includes(day) ? "✅ checked in" : "⏳ not yet";
-      await send(
-        `📈 *${person.name}*\nCurrent streak: ${s.current} 🔥\nLongest streak: ${s.longest}\nTotal gym days: ${s.total}\nThis week: ${daysThisWeek(days, day)}\nToday: ${done}\nFree day this week: ${s.freeDayUsedThisWeek ? "used" : "still available"}`,
-        { quoted: msg },
+      const r = act.stats("");
+      return reply(
+        `📈 *${r.name}*\nCurrent streak: ${r.current} 🔥\nLongest streak: ${r.longest}\nTotal gym days: ${r.total}\nThis week: ${r.thisWeek}\nToday: ${r.checkedInToday ? "✅ checked in" : "⏳ not yet"}\nFree day this week: ${r.freeDayAvailable ? "still available" : "used"}`,
       );
-      return;
     }
     case "board":
-      await postScoreboard({ quoted: msg });
-      return;
+      return postScoreboard({ quoted: msg });
+    case "remember": {
+      const r = act.remember(intent.items);
+      return reply(`📝 Noted!\n${r.saved.map((x) => `#${x.n} ${x.text}`).join("\n")}`);
+    }
+    case "recall": {
+      const notes = store.listNotes();
+      return reply(notes.length ? `🧠 Here's what I remember:\n${notes.map((x) => `#${x.n} ${x.text} (${x.by})`).join("\n")}` : "🧠 My memory list is empty. Tell me \"Haste, remember ...\"");
+    }
+    case "forget": {
+      if (!intent.items.length) return reply(`Forget what? Say "${BOT_NAME}, forget 2" or "${BOT_NAME}, forget everything".`);
+      const r = act.forget(intent.items);
+      return reply(r.removed.length ? `🗑️ Forgot:\n${r.removed.map((x) => `#${x.n} ${x.text}`).join("\n")}` : "Couldn't find that in my list 🤔");
+    }
     default:
-      await send(`I didn't catch that 🤔 Try "${BOT_NAME}, did legs today", "${BOT_NAME}, rest day" or "${BOT_NAME}, help".`, { quoted: msg });
+      return reply(say.banter(person.name));
   }
+}
+
+/** The things Haste can do for the person talking to it. Each returns plain facts. */
+function actionsFor(id, person, day) {
+  return {
+    checkIn(note) {
+      if (!store.checkIn(id, day, note)) return { already: true, note: store.member(id).days[day]?.note };
+      const s = computeStreak(store.gymDays(id), day);
+      if (s.current === 1) store.resetMilestones(id);
+      const milestone = MILESTONES.includes(s.current) && store.markMilestone(id, s.current);
+      return { logged: true, streak: s.current, longest: s.longest, milestone, note };
+    },
+    rest() {
+      const days = store.gymDays(id);
+      if (days.includes(day)) return { alreadyCheckedIn: true };
+      const s = computeStreak(days, day);
+      return { streak: s.current, streakSafe: !s.freeDayUsedThisWeek, freeDayAlreadyUsedThisWeek: s.freeDayUsedThisWeek };
+    },
+    undo() {
+      return { removed: store.undoCheckIn(id, day) };
+    },
+    stats(who) {
+      const q = (who || "").trim().toLowerCase();
+      const m = (q && store.allMembers().find((x) => x.name.toLowerCase().includes(q))) || { id, ...person };
+      if (q && m.id === id && !person.name.toLowerCase().includes(q)) return { error: `no member called ${who}` };
+      const days = store.gymDays(m.id);
+      const s = computeStreak(days, day);
+      return {
+        name: m.name, current: s.current, longest: s.longest, total: s.total, thisWeek: daysThisWeek(days, day),
+        checkedInToday: days.includes(day), freeDayAvailable: !s.freeDayUsedThisWeek,
+      };
+    },
+    remember(items) {
+      return { saved: store.addNotes(items, person.name).map(({ n, text }) => ({ n, text })) };
+    },
+    forget(items) {
+      return { removed: store.forgetNotes(items).map(({ n, text }) => ({ n, text })) };
+    },
+  };
 }
 
 /** Everyone in the group except the bot itself, as stored member ids. */
@@ -205,6 +278,17 @@ async function sendReminder() {
     return;
   }
   await send(await say.reminderMessage(missing), { mentions: missing.map((p) => p.id) });
+}
+
+/** This week's numbers for everyone who has talked to the bot, best first. */
+function scoreRows(day) {
+  return store
+    .allMembers()
+    .map((m) => {
+      const days = store.gymDays(m.id);
+      return { name: m.name, daysThisWeek: daysThisWeek(days, day), streak: computeStreak(days, day).current };
+    })
+    .sort((a, b) => b.daysThisWeek - a.daysThisWeek || b.streak - a.streak);
 }
 
 async function postScoreboard({ quoted } = {}) {
