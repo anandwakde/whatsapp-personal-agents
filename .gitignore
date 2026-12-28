@@ -1,0 +1,7 @@
+node_modules/
+# WhatsApp login for the bot number - never commit
+auth/
+# Group members, names and check-ins - private
+data/
+.env
+.DS_Store

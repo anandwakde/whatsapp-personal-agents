@@ -1,0 +1,258 @@
+// Gym Streak Bot: runs as a spare WhatsApp number inside one group.
+import makeWASocket, {
+  Browsers,
+  DisconnectReason,
+  fetchLatestBaileysVersion,
+  isJidGroup,
+  jidNormalizedUser,
+  normalizeMessageContent,
+  useMultiFileAuthState,
+} from "baileys";
+import cron from "node-cron";
+import pino from "pino";
+import qrcode from "qrcode-terminal";
+
+import * as store from "./store.js";
+import { computeStreak, daysThisWeek, MILESTONES, TIME_ZONE, today } from "./streak.js";
+import * as say from "./motivate.js";
+
+const REMINDER_CRON = process.env.REMINDER_CRON || "0 21 * * *"; // 9 PM daily
+const SCOREBOARD_CRON = process.env.SCOREBOARD_CRON || "0 20 * * 0"; // Sunday 8 PM
+
+const HELP = `🏋️ *Gym Streak Bot*
+• *done* (or *gym*, 💪, ✅) - check in for today
+• *done legs* - check in and note what you trained
+• Photo with caption *done* - also works
+• *undo* - remove today's check-in
+• *stats* - your streak and totals
+• *board* - this week's scoreboard
+• *help* - this list
+
+Rules: every gym day adds 1 to your streak. You get 1 free missed day each week (Mon-Sun). Miss 2 in a week and the streak resets.
+I'll tag anyone who hasn't checked in by 9 PM, and post the scoreboard every Sunday at 8 PM.`;
+
+const CHECK_IN = /^(?:(?:gym\s+done|done|gym)(?=$|[\s!.,:-])|✅|💪[\u{1F3FB}-\u{1F3FF}]?)[\s!.,:-]*(.*)$/iu;
+
+let sock = null;
+
+const handleOf = (id) => id.split("@")[0].split(":")[0];
+
+function textOf(msg) {
+  const c = normalizeMessageContent(msg.message);
+  if (!c) return "";
+  return (
+    c.conversation ||
+    c.extendedTextMessage?.text ||
+    c.imageMessage?.caption ||
+    c.videoMessage?.caption ||
+    ""
+  ).trim();
+}
+
+async function send(text, { quoted, mentions } = {}) {
+  const group = store.getGroup();
+  if (!group || !sock) return;
+  await sock.sendMessage(group, { text, ...(mentions ? { mentions } : {}) }, quoted ? { quoted } : {});
+}
+
+async function handleMessage(msg) {
+  const chat = msg.key.remoteJid;
+  if (!isJidGroup(chat) || msg.key.fromMe) return;
+
+  const text = textOf(msg);
+  if (!text) return;
+  const lower = text.toLowerCase();
+
+  // First-time setup: someone types !setup in the group.
+  if (!store.getGroup()) {
+    if (lower === "!setup") {
+      store.setGroup(chat);
+      await sock.sendMessage(chat, { text: `Hi all 👋 I'm now tracking this group's gym streaks.\n\n${HELP}` });
+      console.log(`[setup] tracking group ${chat}`);
+    }
+    return;
+  }
+  if (chat !== store.getGroup()) return;
+
+  const rawId = msg.key.participant;
+  if (!rawId) return;
+  const id = store.resolveId(rawId);
+  store.linkAlias(msg.key.participantAlt, id);
+  const name = msg.pushName || undefined;
+  const day = today();
+
+  const checkIn = text.match(CHECK_IN);
+  if (checkIn) {
+    const person = store.member(id, name);
+    const note = checkIn[1]?.slice(0, 60).trim() || undefined;
+    if (!store.checkIn(id, day, note)) {
+      await send(`Already logged today, ${person.name} ✅${note ? ` (noted: ${note})` : ""}`, { quoted: msg });
+      return;
+    }
+    const s = computeStreak(store.gymDays(id), day);
+    if (s.current === 1) store.resetMilestones(id);
+    const hit = MILESTONES.includes(s.current) && store.markMilestone(id, s.current);
+    const reply = hit
+      ? await say.milestoneReply({ name: person.name, streak: s.current })
+      : await say.checkInReply({ name: person.name, streak: s.current, longest: s.longest, note });
+    await send(reply, { quoted: msg });
+    return;
+  }
+
+  if (lower === "undo") {
+    const person = store.member(id, name);
+    const removed = store.undoCheckIn(id, day);
+    await send(removed ? `↩️ Removed today's check-in for ${person.name}.` : `Nothing to undo today, ${person.name}.`, {
+      quoted: msg,
+    });
+    return;
+  }
+
+  if (lower === "stats" || lower === "!stats") {
+    const person = store.member(id, name);
+    const s = computeStreak(store.gymDays(id), day);
+    const week = daysThisWeek(store.gymDays(id), day);
+    const done = store.gymDays(id).includes(day) ? "✅ checked in" : "⏳ not yet";
+    await send(
+      `📈 *${person.name}*\nCurrent streak: ${s.current} 🔥\nLongest streak: ${s.longest}\nTotal gym days: ${s.total}\nThis week: ${week}\nToday: ${done}\nFree day this week: ${s.freeDayUsedThisWeek ? "used" : "still available"}`,
+      { quoted: msg },
+    );
+    return;
+  }
+
+  if (lower === "board" || lower === "!board" || lower === "leaderboard") {
+    await postScoreboard({ quoted: msg });
+    return;
+  }
+
+  if (lower === "help" || lower === "!help") {
+    await send(HELP, { quoted: msg });
+  }
+}
+
+/** Everyone in the group except the bot itself, as stored member ids. */
+async function groupPeople() {
+  const group = store.getGroup();
+  const ids = new Set(store.allMembers().map((m) => m.id));
+  try {
+    const meta = await sock.groupMetadata(group);
+    const mine = new Set([sock.user?.id, sock.user?.lid].filter(Boolean).map(jidNormalizedUser));
+    for (const p of meta.participants) {
+      const alts = [p.id, p.lid, p.phoneNumber].filter(Boolean).map(jidNormalizedUser);
+      if (alts.some((a) => mine.has(a))) continue;
+      const known = alts.map(store.resolveId).find((a) => store.hasMember(a));
+      const id = known || p.id;
+      for (const a of alts) store.linkAlias(a, id);
+      ids.add(id);
+    }
+  } catch (err) {
+    console.warn(`[group] couldn't read group members: ${err.message}`);
+  }
+  return [...ids];
+}
+
+async function sendReminder() {
+  if (!store.getGroup() || !sock) return;
+  const day = today();
+  const missing = [];
+  for (const id of await groupPeople()) {
+    const person = store.member(id);
+    if (store.gymDays(id).includes(day)) continue;
+    missing.push({ id, name: person.name, handle: handleOf(id), streak: computeStreak(store.gymDays(id), day).current });
+  }
+  if (missing.length === 0) {
+    await send("🎉 Everyone hit the gym today. Full house!");
+    return;
+  }
+  await send(await say.reminderMessage(missing), { mentions: missing.map((p) => p.id) });
+}
+
+async function postScoreboard({ quoted } = {}) {
+  if (!store.getGroup() || !sock) return;
+  const day = today();
+  const rows = (await groupPeople())
+    .map((id) => {
+      const person = store.member(id);
+      const days = store.gymDays(id);
+      return { name: person.name, week: daysThisWeek(days, day), streak: computeStreak(days, day).current };
+    })
+    .sort((a, b) => b.week - a.week || b.streak - a.streak);
+  if (rows.length === 0) return;
+  const top = rows[0].week;
+  const lines = rows.map((r, i) => {
+    const badge = r.week === top && top > 0 ? "👑" : `${i + 1}.`;
+    return `${badge} ${r.name}: ${r.week}/7 days, streak ${r.streak} 🔥`;
+  });
+  const intro = quoted ? "📊 *This week so far*" : await say.weeklyIntro(rows);
+  await send(`${intro}\n\n${lines.join("\n")}`, { quoted });
+}
+
+async function start() {
+  const { state, saveCreds } = await useMultiFileAuthState("auth");
+  const { version } = await fetchLatestBaileysVersion();
+
+  sock = makeWASocket({
+    version,
+    auth: state,
+    logger: pino({ level: "warn" }),
+    browser: Browsers.macOS("Desktop"),
+    markOnlineOnConnect: false,
+  });
+
+  sock.ev.on("creds.update", saveCreds);
+
+  const pairNumber = process.env.PAIR_NUMBER?.replace(/\D/g, "");
+  if (pairNumber && !state.creds.registered) {
+    setTimeout(async () => {
+      try {
+        const code = await sock.requestPairingCode(pairNumber);
+        console.log(`\nOn the spare phone: WhatsApp → Linked devices → Link a device → "Link with phone number instead"\nEnter this code: ${code}\n`);
+      } catch (err) {
+        console.error(`[pair] couldn't get a pairing code: ${err.message}`);
+      }
+    }, 3000);
+  }
+
+  sock.ev.on("connection.update", ({ connection, lastDisconnect, qr }) => {
+    if (qr && !pairNumber) {
+      console.log("\nScan this with the SPARE phone: WhatsApp → Linked devices → Link a device\n");
+      qrcode.generate(qr, { small: true });
+    }
+    if (connection === "open") {
+      console.log(`[whatsapp] connected as ${sock.user?.id}`);
+      if (!store.getGroup()) console.log('[setup] add this number to your group, then type "!setup" in the group.');
+    }
+    if (connection === "close") {
+      const code = lastDisconnect?.error?.output?.statusCode;
+      if (code === DisconnectReason.loggedOut) {
+        console.error('[whatsapp] logged out. Delete the "auth" folder and start again to re-link.');
+        process.exit(1);
+      }
+      console.log(`[whatsapp] connection closed (${code ?? "unknown"}), reconnecting...`);
+      setTimeout(start, 3000);
+    }
+  });
+
+  sock.ev.on("messages.upsert", async ({ messages, type }) => {
+    if (type !== "notify") return; // skip old messages synced on connect
+    for (const msg of messages) {
+      try {
+        await handleMessage(msg);
+      } catch (err) {
+        console.error(`[message] ${err.stack || err.message}`);
+      }
+    }
+  });
+}
+
+cron.schedule(REMINDER_CRON, () => sendReminder().catch((e) => console.error(`[reminder] ${e.message}`)), {
+  timezone: TIME_ZONE,
+});
+cron.schedule(SCOREBOARD_CRON, () => postScoreboard().catch((e) => console.error(`[scoreboard] ${e.message}`)), {
+  timezone: TIME_ZONE,
+});
+
+start().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
