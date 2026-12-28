@@ -41,3 +41,13 @@ The bot must stay running to reply and send reminders. Login lives in `auth/`, g
 - Uses [Baileys](https://github.com/WhiskeySockets/Baileys), an unofficial WhatsApp Web library. WhatsApp could ban a number that uses it; that risk is low for a small private group, and only the spare number is affected.
 - AI model: `claude-opus-5-6` (change with `CLAUDE_MODEL`).
 - Tests: `npm test`
+
+## Keep it running on a Mac
+
+A LaunchAgent (`~/Library/LaunchAgents/com.anand.haste.plist`) starts Haste at login, restarts it if it stops, and wraps it in `caffeinate -is` so the Mac doesn't idle-sleep. Logs go to `logs/haste.log`.
+
+```bash
+launchctl kickstart -k gui/$(id -u)/com.anand.haste            # restart (after changing code)
+launchctl bootout gui/$(id -u)/com.anand.haste                 # stop
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.anand.haste.plist   # start again
+```

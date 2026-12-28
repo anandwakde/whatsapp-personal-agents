@@ -6,3 +6,4 @@ data/
 .env
 .DS_Store
 gym-streak-bot/qr.html
+gym-streak-bot/logs/
