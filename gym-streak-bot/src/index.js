@@ -14,6 +14,7 @@ import pino from "pino";
 import qrcode from "qrcode-terminal";
 import QRImage from "qrcode";
 import { writeFileSync, rmSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 
 import * as store from "./store.js";
 import { computeStreak, daysThisWeek, MILESTONES, TIME_ZONE, today } from "./streak.js";
@@ -25,6 +26,20 @@ import { GYM_CAPTIONS, makeGif, makeMeme, makeSticker, parseMediaRequest } from 
 
 const REMINDER_CRON = process.env.REMINDER_CRON || "0 21 * * *"; // 9 PM daily
 const SCOREBOARD_CRON = process.env.SCOREBOARD_CRON || "0 20 * * 0"; // Sunday 8 PM
+const MORNING_CRON = process.env.MORNING_CRON || "0 8 * * *"; // 8 AM daily
+const MORNING_TEMPLATE = "data/morning-template.jpg"; // kept out of git: it's a photo of a real person
+
+// A different caption each day, cycling through the list.
+const MORNING_CAPTIONS = [
+  ["GOOD MORNING", "AB GYM JAO"],
+  ["UTH JAA", "STREAK KHATRE MEIN HAI"],
+  ["ALARM BAJ GAYA?", "TOH GYM JAO"],
+  ["CHAI BAAD MEIN", "PEHLE GYM"],
+  ["SNOOZE MAT KAR", "WARNA STREAK BHI SNOOZE HOGI"],
+  ["RISE AND GRIND", "NO EXCUSES TODAY"],
+  ["MONDAY HO YA SUNDAY", "KOI FARAK NAHI. GYM JAO"],
+  ["BISTAR CHHOD", "DUMBBELL PAKAD"],
+];
 
 const INTRO = `👋 Hey gang, I'm *${BOT_NAME}*, the newest member of this group.
 
@@ -310,6 +325,28 @@ async function groupPeople() {
   return [...ids];
 }
 
+async function sendMorning() {
+  const group = store.getGroup();
+  if (!group || !sock) return;
+  const day = today();
+  const dayNumber = Math.floor(Date.parse(`${day}T00:00:00Z`) / 86400000);
+  const [top, bottom] = MORNING_CAPTIONS[dayNumber % MORNING_CAPTIONS.length];
+
+  const leaders = scoreRows(day).filter((r) => r.streak > 0).sort((a, b) => b.streak - a.streak);
+  const streakLine = leaders.length ? `\n🔥 Top streak: ${leaders[0].name} (${leaders[0].streak} days). Who's catching up?` : "";
+  const caption = `☀️ Good morning gang!${streakLine}\nBack from the gym? Tell me "Haste, done" 💪`;
+
+  let image;
+  try {
+    image = await makeMeme(await readFile(MORNING_TEMPLATE), top, bottom);
+  } catch (err) {
+    console.warn(`[morning] no meme (${err.message}), sending text only`);
+  }
+  await sock.sendMessage(group, image ? { image, caption } : { text: caption });
+  store.addHistory(BOT_NAME, "(posted the good-morning meme)");
+  console.log(`[morning] posted for ${day}: ${top} / ${bottom}`);
+}
+
 async function sendReminder() {
   if (!store.getGroup() || !sock) return;
   const day = today();
@@ -421,6 +458,11 @@ async function start() {
   });
 }
 
+cron.schedule(MORNING_CRON, () => sendMorning().catch((e) => console.error(`[morning] ${e.message}`)), {
+  timezone: TIME_ZONE,
+});
+// `kill -USR2 <pid>` sends the morning post right now (handy for testing).
+process.on("SIGUSR2", () => sendMorning().catch((e) => console.error(`[morning] ${e.message}`)));
 cron.schedule(REMINDER_CRON, () => sendReminder().catch((e) => console.error(`[reminder] ${e.message}`)), {
   timezone: TIME_ZONE,
 });
