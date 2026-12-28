@@ -1,6 +1,7 @@
 // Haste, the gym streak bot: runs as a spare WhatsApp number inside one group.
 import makeWASocket, {
   Browsers,
+  downloadMediaMessage,
   DisconnectReason,
   fetchLatestBaileysVersion,
   isJidGroup,
@@ -19,6 +20,8 @@ import { computeStreak, daysThisWeek, MILESTONES, TIME_ZONE, today } from "./str
 import * as say from "./motivate.js";
 import { addressed, parseIntent, BOT_NAME } from "./intent.js";
 import * as brain from "./brain.js";
+import { smallTalk } from "./smalltalk.js";
+import { GYM_CAPTIONS, makeGif, makeMeme, makeSticker, parseMediaRequest } from "./media.js";
 
 const REMINDER_CRON = process.env.REMINDER_CRON || "0 21 * * *"; // 9 PM daily
 const SCOREBOARD_CRON = process.env.SCOREBOARD_CRON || "0 20 * * 0"; // Sunday 8 PM
@@ -26,7 +29,7 @@ const SCOREBOARD_CRON = process.env.SCOREBOARD_CRON || "0 20 * * 0"; // Sunday 8
 const INTRO = `👋 Hey gang, I'm *${BOT_NAME}*, the newest member of this group.
 
 Day job: gym buddy. I keep score of who hits the gym, guard your streaks 🔥 and nag you (lovingly) when you don't.
-Night job: I'll chat, joke, settle debates, give advice and remember stuff for you. Roast me and I *will* roast back 😏
+Side hustle: memes, GIFs and stickers from your photos, gym jokes, motivation and remembering stuff for you. Roast me and I *will* roast back 😏
 
 *Quick tour.* Just say my name:
 ✅ "${BOT_NAME}, did legs today" → logs your gym day + what you trained
@@ -34,7 +37,8 @@ Night job: I'll chat, joke, settle debates, give advice and remember stuff for y
 📈 "${BOT_NAME}, my streak" / "${BOT_NAME}, who's winning?"
 📝 "${BOT_NAME}, remember: 1) protein order Friday 2) Rahul owes 500"
 🧠 "${BOT_NAME}, what do you remember?" / "${BOT_NAME}, forget 2"
-💬 "${BOT_NAME}, kaise ho?" → English, Hinglish, Marathi, in English letters or देवनागरी
+🖼️ Photo + caption "${BOT_NAME} meme: top text | bottom text" (or "${BOT_NAME} gif", "${BOT_NAME} sticker")
+💬 "${BOT_NAME}, tu kaise h?" / "${BOT_NAME}, joke suna" → English, Hinglish, Marathi sab chalega
 
 *The gym rules*
 • Every gym day = +1 to your streak
@@ -51,7 +55,9 @@ const HELP = `🏋️ Just say my name:
 • "${BOT_NAME}, remember ..." / "what do you remember?" / "forget 2"
 • "${BOT_NAME}, undo" - remove today's check-in
 • "${BOT_NAME}, introduce yourself" - the full tour
-Or just talk to me, in any language 🙂`;
+• Photo + "${BOT_NAME} meme: top | bottom" / "${BOT_NAME} gif" / "${BOT_NAME} sticker"
+• "${BOT_NAME}, joke suna" / "${BOT_NAME}, motivate me"
+English, Hinglish, Marathi sab chalega 🙂`;
 
 let sock = null;
 
@@ -119,6 +125,18 @@ async function handleMessage(msg) {
     store.addHistory(person.name, text);
     store.addHistory(BOT_NAME, "(posted the introduction tour)");
     await send(INTRO);
+    return;
+  }
+
+  // Memes / GIFs / stickers from a photo (sent with the message, or the photo being replied to).
+  const media = parseMediaRequest(body);
+  if (media) {
+    const photo = photoIn(msg);
+    if (photo && !/\?\s*$/.test(body)) {
+      await makeFromPhoto(photo, media, msg, person);
+      return;
+    }
+    await send(smallTalk(body, person.name), { quoted: msg }); // explains how it works
     return;
   }
 
@@ -200,7 +218,35 @@ async function handleMessage(msg) {
       return reply(r.removed.length ? `🗑️ Forgot:\n${r.removed.map((x) => `#${x.n} ${x.text}`).join("\n")}` : "Couldn't find that in my list 🤔");
     }
     default:
-      return reply(say.banter(person.name));
+      return reply(smallTalk(body, person.name));
+  }
+}
+
+/** The photo in this message, or in the message it replies to, ready to download. */
+function photoIn(msg) {
+  const c = normalizeMessageContent(msg.message);
+  if (c?.imageMessage) return msg;
+  const ctx = c?.extendedTextMessage?.contextInfo;
+  const quoted = ctx?.quotedMessage && normalizeMessageContent(ctx.quotedMessage);
+  if (!quoted?.imageMessage) return null;
+  return {
+    key: { remoteJid: msg.key.remoteJid, id: ctx.stanzaId, participant: ctx.participant, fromMe: false },
+    message: { imageMessage: quoted.imageMessage },
+  };
+}
+
+async function makeFromPhoto(photoMsg, { kind, top, bottom }, msg, person) {
+  if (!top && !bottom) [top, bottom] = GYM_CAPTIONS[Math.floor(Math.random() * GYM_CAPTIONS.length)];
+  try {
+    const photo = await downloadMediaMessage(photoMsg, "buffer", {}, { reuploadRequest: sock.updateMediaMessage });
+    const group = store.getGroup();
+    if (kind === "sticker") await sock.sendMessage(group, { sticker: await makeSticker(photo, top, bottom) }, { quoted: msg });
+    else if (kind === "gif") await sock.sendMessage(group, { video: await makeGif(photo, top, bottom), gifPlayback: true }, { quoted: msg });
+    else await sock.sendMessage(group, { image: await makeMeme(photo, top, bottom) }, { quoted: msg });
+    store.addHistory(person.name, `(asked for a ${kind})`);
+  } catch (err) {
+    console.warn(`[media] couldn't make the ${kind}: ${err.message}`);
+    await send(`😵 Couldn't make that ${kind}, ${person.name}. Try sending the photo again with the caption "Haste ${kind}".`, { quoted: msg });
   }
 }
 

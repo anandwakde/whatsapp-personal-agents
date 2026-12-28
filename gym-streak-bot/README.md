@@ -9,11 +9,14 @@ A WhatsApp bot named **Haste** for a small group of gym friends. It runs as its 
   - `Haste, I missed the gym today` / `Haste, rest day` tells you whether your streak is safe
   - `Haste, my streak`, `Haste, who's winning?`, `Haste, undo`, `Haste, help`
   - `Haste, introduce yourself` posts a tour of how it works
+  - `Haste, remember ...` / `what do you remember?` / `forget 2` keeps a shared list
+  - small talk, jokes, motivation and comebacks in English, Hinglish or Marathi (typed in English letters)
+- **Memes, GIFs, stickers:** send a photo with the caption `Haste meme: top | bottom`, `Haste gif` or `Haste sticker` (or reply to a photo with it). Made on your computer with sharp and ffmpeg (`brew install ffmpeg`).
 - **Streaks:** every gym day adds 1. Everyone gets **one free missed day per week** (Mon-Sun); a second miss resets the streak.
 - **9 PM reminder:** tags only the people who haven't checked in yet.
 - **Sunday 8 PM scoreboard:** gym days this week, with a 👑 for the winner.
 - **Milestones:** celebrations at 7, 14, 21, 30, 50, 100... days.
-- **AI messages:** replies are written by Claude so they stay fresh. If Claude isn't set up, built-in messages are used.
+- **Free by default:** everything above runs on built-in rules. Optional: remove `AI_MESSAGES=off` and sign in to Claude (paid API) for free-form conversation.
 
 ## Setup
 
