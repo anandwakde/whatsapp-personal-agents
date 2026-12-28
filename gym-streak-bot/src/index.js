@@ -11,6 +11,8 @@ import makeWASocket, {
 import cron from "node-cron";
 import pino from "pino";
 import qrcode from "qrcode-terminal";
+import QRImage from "qrcode";
+import { writeFileSync, rmSync } from "node:fs";
 
 import * as store from "./store.js";
 import { computeStreak, daysThisWeek, MILESTONES, TIME_ZONE, today } from "./streak.js";
@@ -217,9 +219,15 @@ async function start() {
     if (qr && !pairNumber) {
       console.log("\nScan this with the SPARE phone: WhatsApp → Linked devices → Link a device\n");
       qrcode.generate(qr, { small: true });
+      // Also save it as a picture that refreshes itself, easier to scan than text.
+      QRImage.toDataURL(qr, { width: 420, margin: 2 }).then((url) => {
+        writeFileSync("qr.html", `<!DOCTYPE html><meta http-equiv="refresh" content="5"><title>Link WhatsApp</title><body style="font-family:sans-serif;text-align:center;padding:40px"><h2>Scan with WhatsApp Business → Linked devices → Link a device</h2><img src="${url}"><p>This page refreshes by itself.</p></body>`);
+        console.log("[qr] also saved as qr.html, open it in a browser to scan");
+      });
     }
     if (connection === "open") {
       console.log(`[whatsapp] connected as ${sock.user?.id}`);
+      rmSync("qr.html", { force: true });
       if (!store.getGroup()) console.log('[setup] add this number to your group, then type "!setup" in the group.');
     }
     if (connection === "close") {

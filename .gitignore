@@ -5,3 +5,4 @@ auth/
 data/
 .env
 .DS_Store
+gym-streak-bot/qr.html
