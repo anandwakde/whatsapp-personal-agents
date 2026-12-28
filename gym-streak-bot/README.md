@@ -1,21 +1,23 @@
-# Gym Streak Bot
+# Haste, the Gym Streak Bot
 
-A WhatsApp bot for a small group of gym friends. It runs as its own (spare) WhatsApp number inside the group.
+A WhatsApp bot named **Haste** for a small group of gym friends. It runs as its own (spare) WhatsApp number inside the group.
 
 ## What it does
 
-- **Check-ins:** send `done`, `gym`, 💪 or ✅ (or a photo with the caption `done`). Add what you trained: `done legs`.
+- **Talk to it by name:** it only reacts to messages that say *Haste* (or *Hastee*, or @-tag it), in plain words:
+  - `Haste, did legs today` checks you in and notes what you trained
+  - `Haste, I missed the gym today` / `Haste, rest day` tells you whether your streak is safe
+  - `Haste, my streak`, `Haste, who's winning?`, `Haste, undo`, `Haste, help`
+  - `Haste, introduce yourself` posts a tour of how it works
 - **Streaks:** every gym day adds 1. Everyone gets **one free missed day per week** (Mon-Sun); a second miss resets the streak.
 - **9 PM reminder:** tags only the people who haven't checked in yet.
 - **Sunday 8 PM scoreboard:** gym days this week, with a 👑 for the winner.
 - **Milestones:** celebrations at 7, 14, 21, 30, 50, 100... days.
 - **AI messages:** replies are written by Claude so they stay fresh. If Claude isn't set up, built-in messages are used.
 
-Other commands: `stats`, `board`, `undo`, `help`.
-
 ## Setup
 
-Needs Node.js 20+ and a spare WhatsApp number on a phone.
+Needs Node.js 20+ and a spare WhatsApp number (the WhatsApp Business app on your own phone works).
 
 ```bash
 npm install

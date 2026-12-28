@@ -72,7 +72,7 @@ export async function reminderMessage(people) {
   const names = people.map((p) => `@${p.handle}`).join(" ");
   const fallback = pick([
     `👀 ${names} the gym is still open. Don't let the streak die today!`,
-    `⏰ Reminder: ${names} haven't checked in yet. Go go go 💪`,
+    `⏰ Reminder: ${names} haven't checked in yet. Go go go 💪 Tell me "Haste, done" when you're back.`,
   ]);
   const msg = await ai(
     `It's evening and these people haven't been to the gym today: ${people
