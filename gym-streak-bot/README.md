@@ -34,7 +34,7 @@ npm start
 
 AI messages (optional): `ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart`
 
-The bot must stay running to reply and send reminders. Login lives in `auth/`, group data in `data/db.json`; both stay on your machine and are git-ignored.
+The bot must stay running to reply and send reminders. A closed laptop lid puts the Mac to sleep, and Haste with it. When it reconnects it answers messages from the last 24 hours and sends a missed post if it is still the right part of the day. Login lives in `auth/`, group data in `data/db.json`; both stay on your machine and are git-ignored.
 
 ## Notes
 

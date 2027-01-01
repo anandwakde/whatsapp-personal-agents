@@ -9,7 +9,7 @@ const DB_FILE = path.join(DATA_DIR, "db.json");
 // and a private "lid" id). We remember both so reminders don't tag someone
 // who already checked in.
 // notes: things the group asked the bot to remember. history: recent chat with the bot.
-const empty = () => ({ groupJid: null, members: {}, aliases: {}, notes: [], nextNote: 1, history: [] });
+const empty = () => ({ groupJid: null, members: {}, aliases: {}, notes: [], nextNote: 1, history: [], posted: {} });
 
 let db = load();
 
@@ -111,6 +111,17 @@ export function resetMilestones(id) {
 
 export function gymDays(id) {
   return Object.keys(db.members[id]?.days || {});
+}
+
+// ---- Daily posts already sent, as { kind: "YYYY-MM-DD" } ----
+
+export function getPosted() {
+  return db.posted;
+}
+
+export function setPosted(kind, day) {
+  db.posted[kind] = day;
+  save();
 }
 
 // ---- Things to remember ----

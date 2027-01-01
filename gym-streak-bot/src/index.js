@@ -21,6 +21,7 @@ import { computeStreak, daysThisWeek, MILESTONES, TIME_ZONE, today } from "./str
 import * as say from "./motivate.js";
 import { addressed, parseIntent, BOT_NAME } from "./intent.js";
 import * as brain from "./brain.js";
+import { duePosts, sentAt } from "./catchup.js";
 import { smallTalk } from "./smalltalk.js";
 import { GYM_CAPTIONS, makeGif, makeMeme, makeSticker, parseMediaRequest } from "./media.js";
 
@@ -109,6 +110,8 @@ async function handleMessage(msg) {
 
   const text = textOf(msg);
   if (!text) return;
+  const sent = sentAt(msg.messageTimestamp);
+  if (!sent) return;
   const lower = text.toLowerCase();
 
   // First-time setup: someone types !setup in the group.
@@ -127,7 +130,7 @@ async function handleMessage(msg) {
   const id = store.resolveId(rawId);
   store.linkAlias(msg.key.participantAlt, id);
   const name = msg.pushName || undefined;
-  const day = today();
+  const day = today(sent); // a message that arrives late still counts for the day it was sent
 
   const body = addressed(text, { mentioned: mentionsBot(msg) });
   if (body === null) return; // not talking to the bot
@@ -394,6 +397,22 @@ async function postScoreboard({ quoted } = {}) {
   await send(`${intro}\n\n${lines.join("\n")}`, { quoted });
 }
 
+const POSTS = { morning: sendMorning, reminder: sendReminder, scoreboard: postScoreboard };
+
+/** Send a daily post at most once a day. Marked first so two triggers can't both send it. */
+async function postOnce(kind) {
+  const day = today();
+  const before = store.getPosted()[kind];
+  if (before === day || !store.getGroup()) return;
+  store.setPosted(kind, day);
+  try {
+    await POSTS[kind]();
+  } catch (err) {
+    store.setPosted(kind, before);
+    console.error(`[${kind}] ${err.message}`);
+  }
+}
+
 async function start() {
   const { state, saveCreds } = await useMultiFileAuthState("auth");
   const { version } = await fetchLatestBaileysVersion();
@@ -434,6 +453,10 @@ async function start() {
       console.log(`[whatsapp] connected as ${sock.user?.id}`);
       rmSync("qr.html", { force: true });
       if (!store.getGroup()) console.log('[setup] add this number to your group, then type "!setup" in the group.');
+      // Make up for posts missed while the Mac slept, after late check-ins have had time to arrive.
+      setTimeout(async () => {
+        for (const kind of duePosts(store.getPosted())) await postOnce(kind);
+      }, 10000);
     }
     if (connection === "close") {
       const code = lastDisconnect?.error?.output?.statusCode;
@@ -446,8 +469,8 @@ async function start() {
     }
   });
 
-  sock.ev.on("messages.upsert", async ({ messages, type }) => {
-    if (type !== "notify") return; // skip old messages synced on connect
+  // "append" messages are the ones sent while the Mac was asleep; sentAt() drops very old ones.
+  sock.ev.on("messages.upsert", async ({ messages }) => {
     for (const msg of messages) {
       try {
         await handleMessage(msg);
@@ -458,17 +481,11 @@ async function start() {
   });
 }
 
-cron.schedule(MORNING_CRON, () => sendMorning().catch((e) => console.error(`[morning] ${e.message}`)), {
-  timezone: TIME_ZONE,
-});
+cron.schedule(MORNING_CRON, () => postOnce("morning"), { timezone: TIME_ZONE });
 // `kill -USR2 <pid>` sends the morning post right now (handy for testing).
 process.on("SIGUSR2", () => sendMorning().catch((e) => console.error(`[morning] ${e.message}`)));
-cron.schedule(REMINDER_CRON, () => sendReminder().catch((e) => console.error(`[reminder] ${e.message}`)), {
-  timezone: TIME_ZONE,
-});
-cron.schedule(SCOREBOARD_CRON, () => postScoreboard().catch((e) => console.error(`[scoreboard] ${e.message}`)), {
-  timezone: TIME_ZONE,
-});
+cron.schedule(REMINDER_CRON, () => postOnce("reminder"), { timezone: TIME_ZONE });
+cron.schedule(SCOREBOARD_CRON, () => postOnce("scoreboard"), { timezone: TIME_ZONE });
 
 start().catch((err) => {
   console.error(err);
